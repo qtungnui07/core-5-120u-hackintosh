@@ -1,0 +1,69 @@
+diff --git a/src/g15vp9.c b/src/g15vp9.c
+index 56fb628..cfd2335 100644
+--- a/src/g15vp9.c
++++ b/src/g15vp9.c
+@@ -44,10 +44,30 @@ static uintptr_t drv;           // endereco do driver na memoria
+ static void *vtbl[2 + 13];      // [0] offset-to-top, [1] typeinfo, [2..14] metodos
+ static volatile long nCalls[13];
+ 
+-static int leSeguro(const void *p, void *dst, size_t n) {
++static int gCanVmRead = -1;
++static int podeVmRead(void) {
++    if (gCanVmRead < 0) {
++        uint32_t probe = 0x56395039u, out = 0;
++        mach_vm_size_t got = 0;
++        kern_return_t kr = mach_vm_read_overwrite(mach_task_self(), (mach_vm_address_t)&probe, sizeof probe,
++                                                  (mach_vm_address_t)&out, &got);
++        gCanVmRead = (kr == KERN_SUCCESS && got == sizeof probe && out == probe) ? 1 : 0;
++        if (lg) os_log(lg, "vp9: mach_vm_read_overwrite %{public}s (kr=%d)",
++                       gCanVmRead ? "ok" : "negado pelo sandbox (usando memcpy)", (int)kr);
++    }
++    return gCanVmRead;
++}
++int g15LeSeguro(const void *p, void *dst, size_t n) {
++    if (!p || !dst) return 0;
++    if (!podeVmRead()) {
++        if ((uintptr_t)p < 0x10000ULL) return 0;
++        memcpy(dst, p, n);
++        return 1;
++    }
+     mach_vm_size_t got = 0;
+     return mach_vm_read_overwrite(mach_task_self(), (mach_vm_address_t)p, n, (mach_vm_address_t)dst, &got) == KERN_SUCCESS && got == n;
+ }
++static int leSeguro(const void *p, void *dst, size_t n) { return g15LeSeguro(p, dst, n); }
+ static void hexdump(const char *tag, const void *p, size_t n) {
+     uint8_t b[96]; char s[2 * sizeof b + 1];
+     if (n > sizeof b) n = sizeof b;
+@@ -70,7 +90,7 @@ static void slotD0(void *o) { os_log(lg, "vp9: [1] destrutor+free %p", o); solta
+         long c = __sync_add_and_fetch(&nCalls[N], 1); \
+         if (c <= 20 || c % 500 == 0) { \
+             os_log(lg, "vp9: [%d] chamada %ld obj %p args %llx %llx %llx %llx %llx", N, c, o, a1, a2, a3, a4, a5); \
+-            if (c <= 4) { hexdump("  *a1", (void *)a1, 96); hexdump("  *a2", (void *)a2, 96); } \
++            if (c <= 4 && podeVmRead()) { hexdump("  *a1", (void *)a1, 96); hexdump("  *a2", (void *)a2, 96); } \
+         } \
+         return 0; }
+ // Posicao 2 = init(contexto, renderer, pedido): como o HEVC (0x10092): init da base, depois os buffers do VP9 no
+@@ -461,5 +481,6 @@ static void novaImagem(const struct mach_header *mh, intptr_t slide) {
+ __attribute__((constructor)) static void init(void) {
+     lg = os_log_create("com.g15.vp9", "fase2");
+     os_log(lg, "vp9: biblioteca carregada");
++    podeVmRead();
+     _dyld_register_func_for_add_image(novaImagem);   // chama tambem para as imagens ja carregadas
+ }
+diff --git a/src/vp9quadro.c b/src/vp9quadro.c
+index 45add6f..eb89bfb 100644
+--- a/src/vp9quadro.c
++++ b/src/vp9quadro.c
+@@ -23,10 +23,8 @@ int vp9LeBloco(const uint8_t *q, Vp9Pic *p);
+ #define REND_BITS          0x80       // renderer + : descritor do buffer do fluxo de bits (formato 0x9710)
+ #define REND_ACCEL         0xa86c     // renderer + : id do acelerador (IOSurfaceBindAccel)
+ 
+-static int leSeguro(const void *p, void *dst, size_t n) {
+-    mach_vm_size_t got = 0;
+-    return mach_vm_read_overwrite(mach_task_self(), (mach_vm_address_t)p, n, (mach_vm_address_t)dst, &got) == KERN_SUCCESS && got == n;
+-}
++extern int g15LeSeguro(const void *p, void *dst, size_t n);
++static int leSeguro(const void *p, void *dst, size_t n) { return g15LeSeguro(p, dst, n); }
+ 
+ static int idsSuperficie(uintptr_t drv, void *pool, void *s, uint32_t *y, uint32_t *uv) {
+     int (*registra)(void *, void *) = (int (*)(void *, void *))(drv + OFF_POOL_REGISTRA);
